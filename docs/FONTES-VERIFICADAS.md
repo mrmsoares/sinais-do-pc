@@ -1,0 +1,18 @@
+# Fontes verificadas
+
+Afirmações factuais usadas no aplicativo e na documentação, com o status da verificação feita em 26/11/2026.
+
+| # | Afirmação | Status | Fonte |
+|---|---|---|---|
+| 1 | O Claude Code guarda transcrições em `~/.claude/projects/`, por padrão por 30 dias, ajustável por `cleanupPeriodDays`. Sessões usadas por último no Claude Desktop ou no Cowork ficam fora desse limite por padrão. | Verificado | code.claude.com/docs/en/data-usage; code.claude.com/docs/en/settings-reference |
+| 2 | O Ollama guarda modelos em `C:\Users\%username%\.ollama\models`; `OLLAMA_MODELS` muda o local; `ollama rm <modelo>` remove um modelo. | Verificado | docs.ollama.com/faq; docs.ollama.com/windows; docs.ollama.com/cli |
+| 3 | No Hugging Face, `HF_HOME` (padrão `~/.cache/huggingface`) e `HF_HUB_CACHE` (padrão `$HF_HOME/hub`); a CLI atual usa `hf cache ls/rm/prune/verify`. | Verificado (o antigo `huggingface-cli delete-cache` não aparece no guia atual e não é usado no aplicativo) | huggingface.co/docs/huggingface_hub/package_reference/environment_variables; .../guides/manage-cache |
+| 4 | Na API do Google Drive v3, `md5Checksum`, `sha1Checksum` e `sha256Checksum` só vêm para conteúdo armazenado no Drive; `about.get` traz `storageQuota` (`limit`, `usage`, `usageInDrive`, `usageInDriveTrash`). | Verificado | developers.google.com/workspace/drive/api/reference/rest/v3/files; .../v3/about |
+| 5 | O Google Drive para computador tem os modos "Stream files" e "Mirror files"; a opção off-line fica em Explorador > botão direito > "Offline Access" > "Available offline". | Verificado | support.google.com/drive/answer/13401938; support.google.com/drive/answer/2375012 |
+| 6 | O escopo `drive.metadata.readonly` permite ver metadados, é aceito por `about.get` e `files.list` e é classificado como restrito. | Parcial: a página não diz literalmente que o escopo não dá acesso ao conteúdo; isso decorre do contraste com `drive.readonly` ("ver e baixar") | developers.google.com/workspace/drive/api/guides/api-specific-auth |
+| 7 | O Sensor de Armazenamento pode apagar temporários que os aplicativos não estão usando; a Limpeza de Disco tem itens de miniaturas e de Otimização de Entrega. | Parcial: nomes de alguns itens da Limpeza de Disco não foram confirmados em página oficial atual, por isso o aplicativo cita só os manipuladores registrados no próprio Windows | learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-storage; support.microsoft.com (artigos sobre o Sensor de Armazenamento e sobre liberar espaço) |
+| 8 | API Messages da Anthropic: `POST https://api.anthropic.com/v1/messages`, cabeçalho `anthropic-version` obrigatório. | Parcial: a versão mais recente é `2026-10-21`; o aplicativo usa `2023-06-01`, que continua aceita; `x-api-key` é tratado como alternativa legada a `Authorization: Bearer` | platform.claude.com/docs/en/api/overview; platform.claude.com/docs/en/api/versioning |
+| 9 | O manipulador `Temporary Files` do Windows aponta para `%TEMP%` com `LastAccess = 7`; existem manipuladores `D3D Shader Cache`, `Thumbnail Cache`, `Delivery Optimization Files`, `Update Cleanup`, `Previous Installations` e outros. | Verificado neste PC | Registro `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches`, lido em modo somente leitura |
+| 10 | A unidade virtual do Google Drive para computador informa o espaço do disco local, não a cota da conta. | Verificado neste PC | `G:` mostrou 1.861,32 GB no total, igual ao C:, com 45,58 GB livres |
+
+Itens marcados como "Inferido" na base de conhecimento do aplicativo (`KnowledgeBase.cs` e `AiInvestigator.cs`) não foram confirmados em documentação e nunca autorizam limpeza.

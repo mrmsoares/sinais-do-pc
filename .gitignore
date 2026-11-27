@@ -1,0 +1,6 @@
+# Saídas de compilação (os binários vão para as releases, não para o repositório)
+dist/
+*.pdb
+# Capturas e temporários das ferramentas de desenvolvimento
+*.png
+*.tmp
