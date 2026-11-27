@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -263,6 +264,72 @@ namespace SinaisDoPC.Core.Safety
             return new OpResult { Outcome = OpOutcome.Done, Reason = "Restaurado e conferido por SHA-256 (a cópia da quarentena foi mantida até você descartá-la)" };
         }
 
+        // ---------------- Lixeira ----------------
+        //
+        // A Lixeira só é acessível pelo caminho (SHFileOperation). Para que o objeto reciclado seja exatamente
+        // o validado, durante toda a operação: (1) cada pasta do caminho fica aberta sem compartilhar exclusão,
+        // o que impede renomeá-la ou trocá-la por uma junction; (2) o próprio arquivo fica aberto (lendo e
+        // compartilhando só leitura e exclusão), o que impede gravações; (3) depois, o caminho real desse mesmo
+        // identificador precisa estar dentro de \$Recycle.Bin\. Se o Windows tentar excluir em vez de reciclar,
+        // a exclusão é desfeita no identificador e o arquivo fica preservado.
+
+        /// <summary>Mantém abertas, sem compartilhar exclusão, todas as pastas acima do arquivo.</summary>
+        public sealed class AncestorPins : IDisposable
+        {
+            readonly List<SafeFileHandle> _h = new List<SafeFileHandle>();
+            internal void Add(SafeFileHandle h) => _h.Add(h);
+            public int Count => _h.Count;
+            public void Dispose() { foreach (var h in _h) h.Dispose(); _h.Clear(); }
+        }
+
+        public static AncestorPins PinAncestors(string filePath, out string why)
+        {
+            why = null;
+            var pins = new AncestorPins();
+            var dirs = new List<string>();
+            for (var d = System.IO.Path.GetDirectoryName(PathUtil.Normalize(filePath)); !string.IsNullOrEmpty(d); d = System.IO.Path.GetDirectoryName(d)) dirs.Add(d);
+            dirs.Reverse(); // da raiz do volume até a pasta do arquivo
+            foreach (var d in dirs)
+            {
+                var p = d.EndsWith("\\") ? d : d + "\\";
+                var h = Win32.CreateFile(Win32.LongPath(p), Win32.FILE_LIST_DIRECTORY | Win32.FILE_READ_ATTRIBUTES | Win32.SYNCHRONIZE,
+                    Win32.FILE_SHARE_READ | Win32.FILE_SHARE_WRITE, IntPtr.Zero, Win32.OPEN_EXISTING,
+                    Win32.FILE_FLAG_BACKUP_SEMANTICS | Win32.FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                if (h.IsInvalid)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    h.Dispose(); pins.Dispose();
+                    why = "Não foi possível travar a pasta " + d + " durante a operação (código " + err + "); nada foi feito";
+                    return null;
+                }
+                pins.Add(h);
+                Win32.BY_HANDLE_FILE_INFORMATION bi;
+                if (d.Length > 3 && (!Win32.GetFileInformationByHandle(h, out bi) || (bi.FileAttributes & Win32.FILE_ATTRIBUTE_REPARSE_POINT) != 0))
+                {
+                    pins.Dispose();
+                    why = "Há um link ou junction no caminho (" + d + "); nada foi feito";
+                    return null;
+                }
+            }
+            return pins;
+        }
+
+        /// <summary>Abre para validar e reciclar: lê e exige exclusão; só permite outros leitores e a própria exclusão.</summary>
+        static SafeFileHandle OpenForRecycle(string path, out string why)
+        {
+            why = null;
+            var h = Win32.CreateFile(Win32.LongPath(path), Win32.DELETE | Win32.GENERIC_READ | Win32.FILE_READ_ATTRIBUTES | Win32.SYNCHRONIZE,
+                Win32.FILE_SHARE_READ | Win32.FILE_SHARE_DELETE, IntPtr.Zero, Win32.OPEN_EXISTING, Win32.FILE_FLAG_OPEN_REPARSE_POINT | Win32.FILE_FLAG_OPEN_NO_RECALL, IntPtr.Zero);
+            if (!h.IsInvalid) return h;
+            int err = Marshal.GetLastWin32Error();
+            h.Dispose();
+            why = err == Win32.ERROR_SHARING_VIOLATION || err == Win32.ERROR_LOCK_VIOLATION ? "Em uso por outro programa (não é forçado)"
+                : err == Win32.ERROR_ACCESS_DENIED ? "Sem permissão (o Sinais do PC não altera permissões)"
+                : err == Win32.ERROR_FILE_NOT_FOUND || err == Win32.ERROR_PATH_NOT_FOUND ? "O arquivo não existe mais"
+                : "Não foi possível abrir (código " + err + ")";
+            return null;
+        }
+
         /// <summary>
         /// Original de uma migração: só vai para a Lixeira se continuar idêntico (tamanho, data e SHA-256 do
         /// conteúdo inteiro, relido agora) ao que foi conferido na nuvem e no backup.
@@ -271,26 +338,27 @@ namespace SinaisDoPC.Core.Safety
         {
             if (!SafetyGate.Allows(path)) return OpResult.Skip("Operações destrutivas bloqueadas: o autoteste de segurança ainda não foi aprovado nesta versão");
             string why;
-            using (var h = OpenExclusive(path, out why))
+            using (var pins = PinAncestors(path, out why))
             {
-                if (h == null) return OpResult.Skip(why);
-                var now = Read(h, path);
-                if (now == null) return OpResult.Skip("Não foi possível ler os atributos");
-                if (now.Size != size || now.LastWrite != lastWrite) return OpResult.Skip("O original mudou depois da conferência");
-                if ((now.Attributes & Win32.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || now.Links != 1) return OpResult.Skip("Link ou arquivo com vários nomes");
-                var final = FinalPath(h);
-                if (final == null || !PathUtil.Normalize(final).Equals(PathUtil.Normalize(path), StringComparison.OrdinalIgnoreCase)) return OpResult.Skip("O caminho real difere do conferido");
-                string actual;
-                using (var fs = new FileStream(new SafeFileHandle(h.DangerousGetHandle(), false), FileAccess.Read, 1 << 16, false)) actual = Hashing.Sha256Stream(fs);
-                if (!string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase)) return OpResult.Skip("O conteúdo do original não confere com o conferido na nuvem");
+                if (pins == null) return OpResult.Skip(why);
+                using (var h = OpenForRecycle(path, out why))
+                {
+                    if (h == null) return OpResult.Skip(why);
+                    var now = Read(h, path);
+                    if (now == null) return OpResult.Skip("Não foi possível ler os atributos");
+                    if (now.Size != size || now.LastWrite != lastWrite) return OpResult.Skip("O original mudou depois da conferência");
+                    if ((now.Attributes & Win32.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || now.Links != 1) return OpResult.Skip("Link ou arquivo com vários nomes");
+                    var final = FinalPath(h);
+                    if (final == null || !PathUtil.Normalize(final).Equals(PathUtil.Normalize(path), StringComparison.OrdinalIgnoreCase)) return OpResult.Skip("O caminho real difere do conferido");
+                    string actual;
+                    using (var fs = new FileStream(new SafeFileHandle(h.DangerousGetHandle(), false), FileAccess.Read, 1 << 16, false)) actual = Hashing.Sha256Stream(fs);
+                    if (!string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase)) return OpResult.Skip("O conteúdo do original não confere com o conferido na nuvem");
+                    var r = RecycleHeld(h, path);
+                    if (r.Outcome == OpOutcome.Done) r.Reason = "Original na Lixeira (restaurável). O espaço só é liberado quando você esvaziar a Lixeira.";
+                    return r;
+                }
             }
-            var op = new SHFILEOPSTRUCT { wFunc = FO_DELETE, pFrom = path + "\0\0", fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI) };
-            int r = SHFileOperation(ref op);
-            if (r != 0 || op.fAnyOperationsAborted) return OpResult.Fail("O Windows não moveu o original para a Lixeira (código " + r + ")");
-            return new OpResult { Outcome = OpOutcome.Done, Reason = "Original na Lixeira (restaurável). O espaço só é liberado quando você esvaziar a Lixeira." };
         }
-
-        // ---------------- Lixeira ----------------
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct SHFILEOPSTRUCT
@@ -309,32 +377,57 @@ namespace SinaisDoPC.Core.Safety
         static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
 
         const uint FO_DELETE = 3;
-        const ushort FOF_SILENT = 0x4, FOF_NOCONFIRMATION = 0x10, FOF_ALLOWUNDO = 0x40, FOF_NOERRORUI = 0x400, FOF_WANTNUKEWARNING = 0x4000;
+        // Sem FOF_SILENT nem FOF_NOERRORUI: avisos e erros do Windows (inclusive o de exclusão sem Lixeira) ficam visíveis.
+        const ushort FOF_NOCONFIRMATION = 0x10, FOF_ALLOWUNDO = 0x40, FOF_WANTNUKEWARNING = 0x4000;
+
+        /// <summary>Recicla o arquivo cujo identificador validado está aberto e confirma o resultado nesse mesmo identificador.</summary>
+        static OpResult RecycleHeld(SafeFileHandle h, string path)
+        {
+            int code = -1; bool aborted = false;
+            var t = new System.Threading.Thread(() =>
+            {
+                var op = new SHFILEOPSTRUCT { wFunc = FO_DELETE, pFrom = path + "\0\0", fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING) };
+                code = SHFileOperation(ref op);
+                aborted = op.fAnyOperationsAborted;
+            });
+            t.SetApartmentState(System.Threading.ApartmentState.STA); // funções do Shell esperam uma thread STA
+            t.Start(); t.Join();
+
+            var final = FinalPath(h);
+            if (final != null && final.IndexOf("\\$Recycle.Bin\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                return new OpResult { Outcome = OpOutcome.Done, FreedBytes = 0, Reason = "Movido para a Lixeira (reversível; o espaço só é liberado ao esvaziá-la)" };
+            Win32.FILE_STANDARD_INFO si;
+            if (Win32.GetFileStandardInfo(h, Win32.FILE_INFO_BY_HANDLE_CLASS.FileStandardInfo, out si, (uint)Marshal.SizeOf(typeof(Win32.FILE_STANDARD_INFO))) && si.DeletePending)
+            {
+                var undo = new Win32.FILE_DISPOSITION_INFO { DeleteFile = false };
+                bool ok = Win32.SetFileDisposition(h, Win32.FILE_INFO_BY_HANDLE_CLASS.FileDispositionInfo, ref undo, (uint)Marshal.SizeOf(typeof(Win32.FILE_DISPOSITION_INFO)));
+                return OpResult.Fail(ok ? "O Windows tentou excluir o arquivo sem usar a Lixeira; a exclusão foi desfeita e o arquivo foi preservado"
+                                        : "O Windows marcou o arquivo para exclusão sem usar a Lixeira e não foi possível desfazer (código " + Marshal.GetLastWin32Error() + ")");
+            }
+            if (code != 0 || aborted) return OpResult.Fail("O Windows não moveu o arquivo para a Lixeira (código " + code + "); o arquivo continua no lugar");
+            return OpResult.Fail("Não foi possível confirmar que o arquivo validado está na Lixeira; ele continua em " + (final ?? "local desconhecido"));
+        }
 
         /// <summary>
         /// Move para a Lixeira (reversível). Não libera espaço até a Lixeira ser esvaziada, então o
-        /// espaço liberado informado é zero. Se o Windows não puder reciclar, ele avisa antes de apagar.
+        /// espaço liberado informado é zero.
         /// </summary>
         public static OpResult RecycleValidated(FileIdentity expected, string ruleRoot, ProtectionPolicy policy, CleanupRule rule)
         {
             if (!SafetyGate.Allows(expected.Path)) return OpResult.Skip("Operações destrutivas bloqueadas: o autoteste de segurança ainda não foi aprovado nesta versão");
             string why;
-            using (var h = OpenExclusive(expected.Path, out why))
+            using (var pins = PinAncestors(expected.Path, out why))
             {
-                if (h == null) return OpResult.Skip(why);
-                FileIdentity now; byte[] head; int n;
-                var v = Validate(h, expected, ruleRoot, policy, rule, out now, out head, out n);
-                if (v != null) return OpResult.Skip(v);
+                if (pins == null) return OpResult.Skip(why);
+                using (var h = OpenForRecycle(expected.Path, out why))
+                {
+                    if (h == null) return OpResult.Skip(why);
+                    FileIdentity now; byte[] head; int n;
+                    var v = Validate(h, expected, ruleRoot, policy, rule, out now, out head, out n);
+                    if (v != null) return OpResult.Skip(v);
+                    return RecycleHeld(h, expected.Path);
+                }
             }
-            var op = new SHFILEOPSTRUCT
-            {
-                wFunc = FO_DELETE,
-                pFrom = expected.Path + "\0\0",
-                fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI),
-            };
-            int r = SHFileOperation(ref op);
-            if (r != 0 || op.fAnyOperationsAborted) return OpResult.Fail("O Windows não moveu o arquivo para a Lixeira (código " + r + ")");
-            return new OpResult { Outcome = OpOutcome.Done, FreedBytes = 0, Reason = "Movido para a Lixeira (reversível; o espaço só é liberado ao esvaziá-la)" };
         }
     }
 }

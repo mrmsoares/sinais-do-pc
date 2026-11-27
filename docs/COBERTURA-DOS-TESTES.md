@@ -10,7 +10,7 @@ Todos os testes destrutivos usam uma pasta isolada (`%TEMP%\SinaisDoPC-Autoteste
 | Arquivos importantes com extensão .tmp | PDF, JPEG e SQLite disfarçados de .tmp são reconhecidos pelo conteúdo |
 | Arquivos bloqueados e em uso | Arquivo em uso por outro programa é ignorado na análise; cache de aplicativo aberto (lockfile em uso) é bloqueado por inteiro |
 | Arquivos alterados durante uma operação | Arquivo alterado depois da análise não é apagado; arquivo substituído depois da análise não é apagado |
-| Links simbólicos e junctions apontando para pastas protegidas | Junction e link simbólico não são seguidos; pasta trocada por junction depois da análise deixa o alvo protegido intacto; hard link de arquivo protegido não é elegível |
+| Links simbólicos e junctions apontando para pastas protegidas | Junction e link simbólico não são seguidos; pasta trocada por junction depois da análise deixa o alvo protegido intacto; hard link de arquivo protegido não é elegível; durante a operação na Lixeira, as pastas do caminho não podem ser renomeadas nem trocadas; caminho que passa por junction é recusado |
 | Arquivos duplicados pertencentes a aplicativos | Cópias em repositório Git e em backup são marcadas para preservar; hard link não conta como duplicado; igualdade só por SHA-256 |
 | Interrupção de internet durante uma transferência | Migração: internet interrompida (arquivo não chegou à nuvem), original preservado |
 | Falta de espaço durante uma migração | Migração: falta de espaço durante a cópia (falha registrada, parcial removido, original intacto); em espaço crítico nenhuma transferência é iniciada |

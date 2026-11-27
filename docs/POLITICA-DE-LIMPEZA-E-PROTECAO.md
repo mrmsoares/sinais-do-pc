@@ -80,6 +80,12 @@ Se qualquer validação falhar, a operação daquele arquivo é interrompida sem
 
 A quarentena no mesmo volume é recusada, porque não liberaria espaço.
 
+Na **Lixeira**, o Windows só aceita a operação pelo caminho do arquivo. Para garantir que vá para a Lixeira exatamente o arquivo validado, durante toda a operação:
+- todas as pastas do caminho ficam abertas sem permitir exclusão, então não podem ser renomeadas nem trocadas por uma junction;
+- o próprio arquivo fica aberto, sem permitir gravações.
+
+Depois, o aplicativo confere, nesse mesmo identificador, que o arquivo está em $Recycle.Bin. Se o Windows tentar excluí-lo sem usar a Lixeira, a exclusão é desfeita e o arquivo é preservado. Avisos e erros do Windows nessa operação não são escondidos.
+
 ## 7. Auditoria
 
 Cada operação grava, em `%LOCALAPPDATA%\SinaisDoPC\auditoria\AAAA-MM.jsonl`, com gravação direta no disco a cada linha:

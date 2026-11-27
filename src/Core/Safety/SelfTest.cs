@@ -335,6 +335,26 @@ namespace SinaisDoPC.Core.Safety
             var r = SafeFileOps.DeleteValidated(outside, null, policy, null);
             Check("A camada de arquivos recusa operar fora da área autorizada", r.Outcome == OpOutcome.Skipped, r.Reason);
 
+            // Lixeira: as pastas do caminho ficam travadas durante a operação (impede troca por junction).
+            var pinDir = Path.Combine(_box, "trava", "pasta");
+            var pinFile = Make(Path.Combine(pinDir, "arquivo.tmp"), Txt("arquivo"));
+            string pinWhy;
+            bool blocked = false, freed = false;
+            using (var pins = SafeFileOps.PinAncestors(pinFile, out pinWhy))
+            {
+                try { Directory.Move(pinDir, pinDir + "-renomeada"); } catch (IOException) { blocked = true; } catch (UnauthorizedAccessException) { blocked = true; }
+            }
+            try { Directory.Move(pinDir, pinDir + "-renomeada"); freed = true; Directory.Move(pinDir + "-renomeada", pinDir); } catch { }
+            Check("Durante a operação na Lixeira, as pastas do caminho não podem ser renomeadas nem trocadas", pinWhy == null && blocked && freed, pinWhy ?? (blocked ? "Renomear a pasta foi recusado com a trava e permitido sem ela." : "A pasta pôde ser renomeada com a trava ativa."));
+            var jl = Path.Combine(_box, "trava", "via-junction");
+            Directory.CreateDirectory(jl);
+            if (CreateJunction(jl, pinDir))
+            {
+                string jWhy;
+                var jp = SafeFileOps.PinAncestors(Path.Combine(jl, "arquivo.tmp"), out jWhy);
+                jp?.Dispose();
+                Check("Caminho que passa por uma junction é recusado antes da operação na Lixeira", jp == null && jWhy != null && jWhy.Contains("junction"), jWhy ?? "não recusou");
+            }
             // Quarentena no mesmo volume não é aceita.
             var f = Make(Path.Combine(_box, "q", "a.tmp"), Txt("quarentena"));
             var id = SafeFileOps.Identify(f);

@@ -157,8 +157,9 @@ namespace SinaisDoPC.Testes
         static void Duplicates()
         {
             const string G = "Duplicados";
-            // Fora de AppData: dentro de %TEMP% tudo seria corretamente marcado como "dados de aplicativo".
-            var box = Path.Combine(Path.GetDirectoryName(typeof(Program).Assembly.Location), "tmp-dup-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            // Fora de AppData e de qualquer repositório: em %TEMP% tudo seria "dados de aplicativo" e dentro do
+            // repositório do projeto tudo seria "repositório Git" (as duas marcações estão corretas, mas atrapalham o teste).
+            var box = Path.Combine(Environment.GetEnvironmentVariable("PUBLIC") ?? Path.GetPathRoot(Environment.SystemDirectory), "SinaisDoPC-Teste-Dup-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
             {
                 var data = new byte[2 * 1024 * 1024]; new Random(1).NextBytes(data);
